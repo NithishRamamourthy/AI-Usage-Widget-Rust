@@ -1,0 +1,9 @@
+---
+name: Netrunner Visor
+top: 1
+c: #00E5FF
+k: #0F172A
+---
+...kkkkkkkkkkkk...
+...kcccccccccck...
+....kkkkkkkkkk....

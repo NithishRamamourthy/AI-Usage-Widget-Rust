@@ -1,0 +1,9 @@
+---
+name: Nerd Glasses
+top: 1
+w: #F8FAFC
+b: #93C5FD
+---
+....wwww..wwww....
+....wbww..wbww....
+....wwww..wwww....

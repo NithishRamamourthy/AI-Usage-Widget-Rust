@@ -1,0 +1,9 @@
+---
+name: Cool Shades
+top: 1
+k: #18181B
+w: #E4E4E7
+---
+...kkkkkkkkkkkk...
+....kwkk..kwkk....
+....kkkk..kkkk....

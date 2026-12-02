@@ -1,0 +1,14 @@
+/target/
+/dist/
+# Personal state written next to the exe
+config.json
+config.json.tmp
+config.json.bad-*
+usage-history.json
+usage-history.json.tmp
+update-state.json
+advisor-state.json
+chat-state.json
+tasks-state.json
+clawd-state.json
+widget-error.log

@@ -26,8 +26,18 @@ pub fn claude_config_dir() -> PathBuf {
             return PathBuf::from(s);
         }
     }
+    #[cfg(test)]
+    {
+        return std::env::temp_dir().join("aiw-test-claude-dir-not-set");
+    }
+    #[allow(unreachable_code)]
     user_home_dir().join(".claude")
 }
+
+/// Held by every test that points CLAUDE_CONFIG_DIR somewhere, for as long as it does:
+/// the variable is process-wide and tests run in parallel.
+#[cfg(test)]
+pub static TEST_CLAUDE_DIR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn claude_settings_path() -> PathBuf {
     claude_config_dir().join("settings.json")

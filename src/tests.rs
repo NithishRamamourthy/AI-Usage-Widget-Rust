@@ -196,6 +196,7 @@ fn test_incremental_jsonl_scanner() {
 
 #[test]
 fn test_surgical_claude_settings_editor() {
+    let _lock = crate::claude_settings::TEST_CLAUDE_DIR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = std::env::temp_dir().join(format!("aiw-rust-test-cc-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let settings_path = dir.join("settings.json");

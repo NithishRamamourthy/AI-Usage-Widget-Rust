@@ -92,7 +92,7 @@ Needs Rust (the `x86_64-pc-windows-gnu` or `-gnullvm` toolchain with MinGW / llv
 
 The exe finds its `skins`, `themes` and prompt files beside itself or in a folder above it, so `target\release\ai-usage-widget.exe` runs from a checkout as is.
 
-Smoke-test switches (with `AIW_SMOKE=1`): `AIW_OPEN_CARD=1`, `AIW_OPEN_SETTINGS=1`, `AIW_OPEN_PANEL=<tab>`, `AIW_SCENE_SECRET=halloween|cyberpunk`, `AIW_TEST_REMINDER=text|text`, `AIW_SCREENSHOT_DIR=<folder>` (saves each open window as a BMP when the run ends) and `AIW_FRAMES_DIR=<folder>` (saves frames for animations). The images above were made with them.
+Smoke-test switches (with `AIW_SMOKE=1`): `AIW_OPEN_CARD=1`, `AIW_OPEN_SETTINGS=1`, `AIW_OPEN_PANEL=<tab>`, `AIW_SCENE_SECRET=halloween|cyberpunk`, `AIW_TEST_REMINDER=text|text`, `AIW_SCREENSHOT_DIR=<folder>` (saves each open window as a BMP when the run ends) `AIW_FRAMES_DIR=<folder>` (saves frames for animations) and `AIW_CLICK_ALL=settings` (clicks every Settings control through the normal mouse path, then exits; `AIW_CLICK_ONLY=<id>` for one control). The images above were made with them. A crash writes its reason and place to `widget-error.log` next to the exe.
 
 ### Source map
 

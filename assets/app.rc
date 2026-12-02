@@ -2,17 +2,17 @@
 1 ICON "app.ico"
 
 1 VERSIONINFO
-FILEVERSION 1,2,0,0
-PRODUCTVERSION 1,2,0,0
+FILEVERSION 1,2,1,0
+PRODUCTVERSION 1,2,1,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "FileDescription", "AI Usage Widget (native)"
-      VALUE "FileVersion", "1.2.0"
+      VALUE "FileVersion", "1.2.1"
       VALUE "ProductName", "AI Usage Widget"
-      VALUE "ProductVersion", "1.2.0"
+      VALUE "ProductVersion", "1.2.1"
       VALUE "LegalCopyright", "MIT License"
       VALUE "OriginalFilename", "ai-usage-widget.exe"
     END

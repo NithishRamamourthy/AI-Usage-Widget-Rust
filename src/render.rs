@@ -313,6 +313,8 @@ impl LayeredSurface {
         let px_w = (dip_w * scale).ceil().max(1.0) as i32;
         let px_h = (dip_h * scale).ceil().max(1.0) as i32;
         if !self.ensure_size(px_w, px_h) {
+            #[cfg(test)]
+            eprintln!("begin_draw: ensure_size failed");
             return None;
         }
         self.hits.clear();
@@ -323,7 +325,9 @@ impl LayeredSurface {
                 right: self.px_w,
                 bottom: self.px_h,
             };
-            if self.rt.BindDC(self.mem_dc, &bind_rect).is_err() {
+            if let Err(_e) = self.rt.BindDC(self.mem_dc, &bind_rect) {
+                #[cfg(test)]
+                eprintln!("begin_draw: BindDC failed: {}", _e);
                 return None;
             }
             self.rt.BeginDraw();
@@ -366,6 +370,12 @@ impl LayeredSurface {
                 noise: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) | 1,
             })
         }
+    }
+
+    /// Finishes a frame without showing it (off-screen drawing, tests).
+    #[allow(dead_code)]
+    pub fn end_draw(&mut self) -> bool {
+        unsafe { self.rt.EndDraw(None, None).is_ok() }
     }
 
     pub fn end_and_present(&mut self, hwnd: HWND, pos: Option<(i32, i32)>, global_alpha: u8) -> bool {

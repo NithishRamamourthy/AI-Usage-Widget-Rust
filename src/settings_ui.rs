@@ -1375,3 +1375,78 @@ fn draw_checkbox(
     }
     *cy += 23.0;
 }
+
+#[cfg(test)]
+mod click_everything {
+    use super::*;
+    use crate::render::{D2DEngine, LayeredSurface};
+
+    /// Opens Settings off-screen and clicks every control on every tab, for every app,
+    /// at every scroll position, redrawing after each click. A panic anywhere fails it.
+    #[test]
+    fn every_control_on_every_tab() {
+        let _lock = crate::claude_settings::TEST_CLAUDE_DIR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Never touch the real ~/.claude/settings.json
+        let cc = std::env::temp_dir().join(format!("aiw-settings-click-{}", std::process::id()));
+        std::fs::create_dir_all(&cc).unwrap();
+        // AIW_TEST_REAL_CC: a copy of a real settings.json to click through
+        if let Ok(real) = std::env::var("AIW_TEST_REAL_CC") {
+            std::fs::copy(real, cc.join("settings.json")).unwrap();
+        }
+        std::env::set_var("CLAUDE_CONFIG_DIR", &cc);
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        }
+        let mut engine = D2DEngine::new().unwrap();
+        let mut surf = LayeredSurface::new(&engine).unwrap();
+        let skip = |id: &str| id.starts_with("set:open_") || id == "set:github_orig" || id == "set:close" || id == "set:save" || id == "set:drag";
+        for lang in ["en", "ru"] {
+            for app in ["claude", "codex", "antigravity", "openchamber"] {
+                // AIW_TEST_REAL_CFG: a copy of a real config.json
+                let mut cfg = std::env::var("AIW_TEST_REAL_CFG")
+                    .ok()
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                    .and_then(|s| serde_json::from_str::<Config>(s.trim_start_matches('\u{feff}')).ok())
+                    .unwrap_or_default();
+                cfg.language = lang.into();
+                let mut ui = SettingsUiState::new();
+                ui.open_with(&cfg, app);
+                let draw = |ui: &mut SettingsUiState, cfg: &Config, surf: &mut LayeredSurface, engine: &mut D2DEngine| -> Vec<String> {
+                    match surf.begin_draw(engine, SETTINGS_DIP_W, SETTINGS_DIP_H, 1.25) {
+                        Some(mut cv) => ui.draw(&mut cv, cfg, &root, None),
+                        None => panic!("could not draw off-screen"),
+                    }
+                    surf.end_draw();
+                    surf.hits.iter().map(|h| h.id.clone()).collect()
+                };
+                let tabs: Vec<String> = draw(&mut ui, &cfg, &mut surf, &mut engine).into_iter().filter(|h| h.starts_with("set:tab:")).collect();
+                assert!(tabs.len() >= 5, "tabs: {:?}", tabs);
+                for tab in &tabs {
+                    for scroll in [0.0f32, 300.0, 600.0, 2000.0] {
+                        ui.handle_click(tab, &mut cfg, &root);
+                        ui.scroll_y = 0.0;
+                        draw(&mut ui, &cfg, &mut surf, &mut engine);
+                        ui.scroll(-scroll);
+                        let ids = draw(&mut ui, &cfg, &mut surf, &mut engine);
+                        for id in ids.iter().filter(|i| !skip(i) && !i.starts_with("set:tab:")) {
+                            eprintln!("{} {} {} +{}: {}", lang, app, tab, scroll, id);
+                            ui.handle_click(id, &mut cfg, &root);
+                            draw(&mut ui, &cfg, &mut surf, &mut engine);
+                            // Typing into a text box after clicking it
+                            for ch in "#12ab\u{8}9z\r".chars() {
+                                if ui.on_char(ch, &mut cfg) {
+                                    draw(&mut ui, &cfg, &mut surf, &mut engine);
+                                }
+                            }
+                            ui.handle_click(tab, &mut cfg, &root);
+                            ui.scroll_y = scroll.min(ui.max_scroll);
+                        }
+                    }
+                }
+            }
+        }
+        std::env::remove_var("CLAUDE_CONFIG_DIR");
+        let _ = std::fs::remove_dir_all(&cc);
+    }
+}

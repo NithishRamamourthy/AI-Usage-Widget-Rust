@@ -112,6 +112,7 @@ struct AppRuntime {
     relic_woke: bool,
     /// Smoke-test animation capture (AIW_FRAMES_DIR): frames written so far
     frames_done: u32,
+    click_all: Option<ClickAll>,
 
     pill_ui: PillUiState,
     card_layout: CardLayoutMetrics,
@@ -657,7 +658,78 @@ impl AppRuntime {
         let _ = self.pill_surf.save_bmp(&d.join(format!("pill-{:03}.bmp", k)));
     }
 
+    fn click_all_step(&mut self) {
+        let Some(mut ca) = self.click_all.take() else { return };
+        if !self.settings_ui.open {
+            self.open_settings();
+            self.click_all = Some(ca);
+            return;
+        }
+        // AIW_CLICK_ONLY=<id>: just that control (also the ones that open folders and links)
+        let only = std::env::var("AIW_CLICK_ONLY").ok();
+        let skip = |id: &str| match &only {
+            Some(o) => id != o,
+            None => id.starts_with("set:open_") || id == "set:github_orig" || id == "set:close" || id == "set:save" || id == "set:drag" || id.starts_with("set:tab:"),
+        };
+        let scale = self.dialog_scale(self.settings_hwnd);
+        let tab = self.settings_ui.tab;
+        let next = self
+            .settings_surf
+            .hits
+            .iter()
+            .find(|h| !skip(&h.id) && !ca.done.contains(&format!("{}|{}", tab, h.id)))
+            .map(|h| (h.id.clone(), h.rect));
+        match next {
+            Some((id, r)) => {
+                ca.done.insert(format!("{}|{}", tab, id));
+                ca.clicks += 1;
+                crate::log::write_widget_log("clickall", &format!("{} {}", tab, id));
+                let (x, y) = (((r.x + r.w / 2.0) * scale) as i32, ((r.y + r.h / 2.0) * scale) as i32);
+                self.on_mouse_move(self.settings_hwnd, x, y);
+                self.on_mouse_up(self.settings_hwnd, x, y);
+                if !self.settings_ui.open {
+                    self.open_settings();
+                }
+                if self.settings_ui.tab != tab {
+                    // A control that switched tabs: go back to the one being worked through
+                    let back = format!("set:tab:{}", tab);
+                    let root = self.root_dir.clone();
+                    self.settings_ui.handle_click(&back, &mut self.cfg, &root);
+                    self.render_settings(false);
+                }
+            }
+            None if ca.scrolls < 8 && self.settings_ui.scroll_y < self.settings_ui.max_scroll => {
+                ca.scrolls += 1;
+                self.settings_ui.scroll(-260.0);
+                self.render_settings(false);
+            }
+            None => {
+                // This tab is done: the next one
+                let tabs: Vec<String> = self.settings_surf.hits.iter().filter(|h| h.id.starts_with("set:tab:")).map(|h| h.id.clone()).collect();
+                ca.tab_idx += 1;
+                ca.scrolls = 0;
+                match tabs.get(ca.tab_idx) {
+                    Some(t) => {
+                        let root = self.root_dir.clone();
+                        self.settings_ui.handle_click(t, &mut self.cfg, &root);
+                        self.settings_ui.scroll_y = 0.0;
+                        self.render_settings(false);
+                    }
+                    None => {
+                        crate::log::write_widget_log("clickall", &format!("done: {} clicks", ca.clicks));
+                        self.shutdown();
+                        return;
+                    }
+                }
+            }
+        }
+        self.click_all = Some(ca);
+    }
+
     fn on_anim_tick(&mut self) {
+        if self.click_all.is_some() {
+            self.click_all_step();
+        }
         if self.guard.check_signaled() {
             self.flyout_open = true;
             self.render_card(true);
@@ -1140,6 +1212,10 @@ fn unpack_xy(l_param: LPARAM) -> (i32, i32) {
     (x, y)
 }
 
+/// The window procedure. A handler that calls into Windows may get messages for our own
+/// windows before it returns (ShellExecute and popup menus run a message loop of their
+/// own): the app is then already borrowed, and such a message is skipped rather than
+/// handled twice at once (the timers simply tick again next time).
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -1149,7 +1225,7 @@ unsafe extern "system" fn wnd_proc(
     match msg {
         WM_TIMER => {
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Some(app) = cell.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
                     match w_param.0 {
                         TIMER_ANIM_ID => app.on_anim_tick(),
                         TIMER_REFRESH_ID => {
@@ -1188,7 +1264,7 @@ unsafe extern "system" fn wnd_proc(
         WM_TRAYICON => {
             let ev = (l_param.0 & 0xFFFF) as u32;
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Some(app) = cell.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
                     if ev == WM_LBUTTONUP {
                         app.toggle_flyout();
                     } else if ev == WM_RBUTTONUP {
@@ -1202,7 +1278,7 @@ unsafe extern "system" fn wnd_proc(
         WM_LBUTTONDOWN => {
             let (x, y) = unpack_xy(l_param);
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Some(app) = cell.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
                     app.on_mouse_down(hwnd, x, y);
                 }
             });
@@ -1211,7 +1287,7 @@ unsafe extern "system" fn wnd_proc(
         WM_MOUSEMOVE => {
             let (x, y) = unpack_xy(l_param);
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Some(app) = cell.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
                     app.on_mouse_move(hwnd, x, y);
                 }
             });
@@ -1220,7 +1296,7 @@ unsafe extern "system" fn wnd_proc(
         WM_LBUTTONUP => {
             let (x, y) = unpack_xy(l_param);
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Some(app) = cell.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
                     app.on_mouse_up(hwnd, x, y);
                 }
             });
@@ -1229,7 +1305,7 @@ unsafe extern "system" fn wnd_proc(
         WM_RBUTTONUP => {
             let (x, y) = unpack_xy(l_param);
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Some(app) = cell.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
                     app.on_right_up(hwnd, x, y);
                 }
             });
@@ -1237,9 +1313,9 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_SETCURSOR => {
             let hand = APP.with(|cell| {
-                cell.borrow()
-                    .as_ref()
-                    .map(|a| a.want_hand_cursor)
+                cell.try_borrow()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|a| a.want_hand_cursor))
                     .unwrap_or(false)
             });
             let cur = LoadCursorW(None, if hand { IDC_HAND } else { IDC_ARROW }).unwrap_or_default();
@@ -1249,7 +1325,7 @@ unsafe extern "system" fn wnd_proc(
         WM_MOUSEWHEEL => {
             let delta = ((w_param.0 >> 16) as i16) as f32 / 120.0 * 36.0;
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Some(app) = cell.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
                     if hwnd == app.settings_hwnd && app.settings_ui.open {
                         app.settings_ui.scroll(delta);
                         app.render_settings(false);
@@ -1264,7 +1340,7 @@ unsafe extern "system" fn wnd_proc(
         WM_CHAR => {
             if let Some(ch) = char::from_u32(w_param.0 as u32) {
                 APP.with(|cell| {
-                    if let Some(app) = cell.borrow_mut().as_mut() {
+                    if let Some(app) = cell.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
                         if hwnd == app.settings_hwnd && app.settings_ui.open {
                             if app.settings_ui.on_char(ch, &mut app.cfg) {
                                 app.cfg_store.save(&app.cfg);
@@ -1285,7 +1361,7 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_DPICHANGED => {
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Some(app) = cell.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
                     app.render_pill();
                     if app.flyout_open {
                         app.render_card(false);
@@ -1302,7 +1378,7 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_CLOSE => {
             APP.with(|cell| {
-                if let Some(app) = cell.borrow_mut().as_mut() {
+                if let Some(app) = cell.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
                     if hwnd == app.settings_hwnd {
                         app.settings_ui.open = false;
                         set_window_visible(app.settings_hwnd, false, true, false);
@@ -1329,6 +1405,16 @@ fn run_widget() -> Result<(), String> {
 
     let root_dir = resolve_widget_root();
     init_log_path(&root_dir);
+    std::panic::set_hook(Box::new(|info| {
+        let msg = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "panic".into());
+        let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+        crate::log::write_widget_log("crash", &format!("{} at {}", msg, at));
+    }));
     clear_stale_temp_files();
     crate::online::remove_old_exe_after_update();
 
@@ -1393,6 +1479,7 @@ fn run_widget() -> Result<(), String> {
         popup_count: 0,
         relic_woke: false,
         frames_done: 0,
+        click_all: None,
         pill_ui: PillUiState::new(),
         card_layout: CardLayoutMetrics::default(),
         mascot: MascotEngine::new(),
@@ -1426,6 +1513,9 @@ fn run_widget() -> Result<(), String> {
         // Test switches: open the card at once, start a theme's secret now
         if std::env::var("AIW_OPEN_CARD").map(|v| v == "1").unwrap_or(false) {
             runtime.flyout_open = true;
+        }
+        if std::env::var("AIW_CLICK_ALL").map(|v| v == "settings").unwrap_or(false) {
+            runtime.click_all = Some(ClickAll::default());
         }
         if let Ok(id) = std::env::var("AIW_SCENE_SECRET") {
             runtime.sky.force_secret(&id);
@@ -1503,4 +1593,13 @@ fn main() {
     unsafe {
         CoUninitialize();
     }
+}
+
+/// Smoke-test driver state for AIW_CLICK_ALL (see AppRuntime::click_all_step).
+#[derive(Default)]
+struct ClickAll {
+    done: std::collections::HashSet<String>,
+    tab_idx: usize,
+    scrolls: u32,
+    clicks: u32,
 }

@@ -1,7 +1,7 @@
 // Incremental shared-read JSONL tail and token scanner.
 // Reads only appended bytes since the previous tick and skips partial trailing lines.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::windows::fs::OpenOptionsExt;
@@ -62,6 +62,9 @@ struct CachedEntry {
     subs: u32,
     tokens: i64,
     eff_tokens: i64,
+    /// Claude message ids already counted: Claude Code writes one line per content
+    /// block (thinking, text, tool use), each repeating the same message's usage.
+    seen_msgs: HashSet<String>,
 }
 
 struct JsonlRegexes {
@@ -70,6 +73,7 @@ struct JsonlRegexes {
     cr1: Regex,
     cr2: Regex,
     tot: Regex,
+    msg_id: Regex,
 }
 
 fn jsonl_rx() -> &'static JsonlRegexes {
@@ -80,6 +84,7 @@ fn jsonl_rx() -> &'static JsonlRegexes {
         cr1: Regex::new(r#""cache_read_input_tokens"\s*:\s*(\d+)"#).unwrap(),
         cr2: Regex::new(r#""cache_read_tokens"\s*:\s*(\d+)"#).unwrap(),
         tot: Regex::new(r#""total_tokens"\s*:\s*(\d+)"#).unwrap(),
+        msg_id: Regex::new(r#""id"\s*:\s*"(msg_[^"]+)""#).unwrap(),
     })
 }
 
@@ -125,6 +130,7 @@ impl JsonlStatsCache {
                     subs: 0,
                     tokens: 0,
                     eff_tokens: 0,
+                    seen_msgs: HashSet::new(),
                 },
             );
         }
@@ -154,8 +160,23 @@ impl JsonlStatsCache {
                         if idx == 0 && e.skip_partial {
                             continue;
                         }
-                        if line.contains("output_tokens") {
-                            if let Some(m_out) = rx.out.captures(line) {
+                        if line.contains("total_token_usage") {
+                            // Codex token_count: running totals for the whole session
+                            // (input/output/total), so keep the largest, never add them up
+                            if let Some(m_tot) = rx.tot.captures(line) {
+                                let v: i64 = m_tot[1].parse().unwrap_or(0);
+                                if v > e.max_tot {
+                                    e.max_tot = v;
+                                }
+                            }
+                        } else if line.contains("output_tokens") {
+                            let repeat = rx
+                                .msg_id
+                                .captures(line)
+                                .is_some_and(|id| !e.seen_msgs.insert(id[1].to_string()));
+                            if repeat {
+                                // already counted from an earlier block of this message
+                            } else if let Some(m_out) = rx.out.captures(line) {
                                 e.turns += 1;
                                 let out_v: i64 = m_out[1].parse().unwrap_or(0);
                                 let in_v: i64 = rx

@@ -9,6 +9,7 @@ use regex::Regex;
 use crate::config::{format_compact_tokens, format_reset_span, user_home_dir, Config};
 use crate::i18n::{tr, tr_fmt};
 use crate::jsonl::{read_file_tail_lines, JsonlStatsCache};
+use crate::providers::antigravity::ag_window_used;
 use crate::providers::{format_model_short_name, walk_jsonl_files, ProcEntry, ProviderSnapshot};
 
 #[derive(Clone, Debug, Default)]
@@ -128,6 +129,21 @@ impl CodexProvider {
                 let (m, parsed_rl) = parse_codex_rate_limits(&lines, mtime_dt);
                 latest_model = m;
                 rl = parsed_rl;
+                // A session that has not had a reply yet has no limits in its log:
+                // the previous sessions' logs still hold the current ones
+                if rl.primary_pct.is_none() {
+                    for (older, older_mtime) in files.iter().skip(1).take(5) {
+                        let (_, older_rl) = parse_codex_rate_limits(&read_file_tail_lines(older, 65536), (*older_mtime).into());
+                        if older_rl.primary_pct.is_some() {
+                            rl = older_rl;
+                            break;
+                        }
+                    }
+                }
+                // A window whose reset time has passed is back at 0, whatever the
+                // last log line said (it is only rewritten on Codex's next reply)
+                rl.primary_pct = ag_window_used(rl.primary_pct, rl.primary_reset, now);
+                rl.secondary_pct = ag_window_used(rl.secondary_pct, rl.secondary_reset, now);
 
                 let today_files: Vec<_> = files.iter().filter(|(_, mt)| *mt >= day_cutoff).collect();
                 sess_today = today_files.len();

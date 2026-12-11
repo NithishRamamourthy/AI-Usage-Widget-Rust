@@ -14,8 +14,8 @@ use crate::config::{format_compact_tokens, format_reset_span, user_home_dir, Con
 use crate::i18n::{tr, tr_fmt, weekday_short};
 use crate::jsonl::{read_file_tail_lines, JsonlStatsCache};
 use crate::providers::{
-    find_exe_on_path, format_model_short_name, process_start_filetime, walk_jsonl_files, ProcEntry,
-    ProviderSnapshot, SessionInfo,
+    find_exe_on_path, format_model_short_name, process_start_filetime, run_cli_probe, walk_jsonl_files, ProbeResult,
+    ProcEntry, ProviderSnapshot, SessionInfo,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -234,70 +234,43 @@ impl ClaudeProvider {
             cmd.args(["-p", "/usage", "--output-format", "text", "--no-session-persistence"])
                 .current_dir(std::env::temp_dir())
                 .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
                 .creation_flags(CREATE_NO_WINDOW);
 
-            match cmd.spawn() {
-                Ok(mut child) => {
-                    if let Ok(mut g) = shared.lock() {
-                        g.active_pid = Some(child.id());
-                    }
-                    let start = Instant::now();
-                    let mut timed_out = false;
-                    loop {
-                        match child.try_wait() {
-                            Ok(Some(_)) => break,
-                            Ok(None) => {
-                                if start.elapsed() > Duration::from_secs(60) {
-                                    let _ = child.kill();
-                                    timed_out = true;
-                                    break;
+            let result = run_cli_probe(&mut cmd, Duration::from_secs(60), |pid| {
+                if let Ok(mut g) = shared.lock() {
+                    g.active_pid = Some(pid);
+                }
+            });
+            if let Ok(mut g) = shared.lock() {
+                g.active_pid = None;
+                match result {
+                    ProbeResult::TimedOut => g.last_error = "/usage timed out".to_string(),
+                    ProbeResult::SpawnFailed(e) => g.last_error = format!("could not start claude: {}", e),
+                    ProbeResult::Done { stdout, stderr } => {
+                        let raw = String::from_utf8_lossy(&stdout);
+                        if let Some(parsed) = parse_claude_usage_text(&raw) {
+                            if let (Some(prev_s), Some(new_s)) =
+                                (g.usage.as_ref().and_then(|u| u.session), parsed.session)
+                            {
+                                if new_s > prev_s {
+                                    g.last_rise = Some(Local::now());
                                 }
-                                thread::sleep(Duration::from_millis(120));
                             }
-                            Err(_) => break,
+                            g.usage = Some(parsed);
+                            g.last_error.clear();
+                        } else {
+                            let err = String::from_utf8_lossy(&stderr);
+                            let combined = format!("{}\n{}", raw, err);
+                            g.last_error = combined
+                                .lines()
+                                .map(|l| l.trim())
+                                .find(|l| !l.is_empty())
+                                .unwrap_or("/usage returned nothing")
+                                .to_string();
                         }
                     }
-
-                    let out = child.wait_with_output().ok();
-                    if let Ok(mut g) = shared.lock() {
-                        g.active_pid = None;
-                        if timed_out {
-                            g.last_error = "/usage timed out".to_string();
-                        } else if let Some(output) = out {
-                            let raw = String::from_utf8_lossy(&output.stdout);
-                            if let Some(parsed) = parse_claude_usage_text(&raw) {
-                                if let (Some(prev_s), Some(new_s)) =
-                                    (g.usage.as_ref().and_then(|u| u.session), parsed.session)
-                                {
-                                    if new_s > prev_s {
-                                        g.last_rise = Some(Local::now());
-                                    }
-                                }
-                                g.usage = Some(parsed);
-                                g.last_error.clear();
-                            } else {
-                                let err = String::from_utf8_lossy(&output.stderr);
-                                let combined = format!("{}\n{}", raw, err);
-                                g.last_error = combined
-                                    .lines()
-                                    .map(|l| l.trim())
-                                    .find(|l| !l.is_empty())
-                                    .unwrap_or("/usage returned nothing")
-                                    .to_string();
-                            }
-                        }
-                        g.busy = false;
-                    }
                 }
-                Err(e) => {
-                    if let Ok(mut g) = shared.lock() {
-                        g.active_pid = None;
-                        g.last_error = format!("could not start claude: {}", e);
-                        g.busy = false;
-                    }
-                }
+                g.busy = false;
             }
         });
     }

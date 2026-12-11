@@ -189,12 +189,20 @@ impl AppRuntime {
             .iter()
             .map(|s| s.id.clone())
             .collect();
+        let is_enabled = |p: &ProvidersManager, id: &str| p.get(id).is_some_and(|s| s.enabled);
+        if self.pinned_idle_app.as_deref().is_some_and(|pin| !is_enabled(&self.providers, pin)) {
+            self.pinned_idle_app = None;
+        }
         if let Some(ref pin) = self.pinned_idle_app {
-            if self.providers.get(pin).is_some() {
-                self.focused_app = pin.clone();
-            }
+            self.focused_app = pin.clone();
         } else if !active_ids.is_empty() && !active_ids.contains(&self.focused_app) {
             self.focused_app = active_ids[0].clone();
+        }
+        // An app turned off in Settings is not shown: the card moves to one still on
+        if !is_enabled(&self.providers, &self.focused_app) {
+            if let Some(first_on) = self.providers.snapshots.iter().find(|s| s.enabled) {
+                self.focused_app = first_on.id.clone();
+            }
         }
 
         let status_page = self

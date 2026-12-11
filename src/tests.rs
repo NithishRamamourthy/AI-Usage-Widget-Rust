@@ -195,6 +195,51 @@ fn test_incremental_jsonl_scanner() {
 }
 
 #[test]
+fn test_jsonl_counts_each_message_once_and_codex_totals_as_running() {
+    let dir = std::env::temp_dir().join(format!("aiw-rust-test-jsonl2-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+
+    // Claude Code: one line per content block, each repeating the message's usage
+    let claude = dir.join("claude.jsonl");
+    {
+        let mut f = std::fs::File::create(&claude).unwrap();
+        for block in ["thinking", "text", "tool_use"] {
+            writeln!(
+                f,
+                r#"{{"type":"assistant","message":{{"id":"msg_01A","content":[{{"type":"{block}"}}],"usage":{{"input_tokens":100,"output_tokens":20,"cache_read_input_tokens":0}}}}}}"#
+            )
+            .unwrap();
+        }
+        writeln!(
+            f,
+            r#"{{"type":"assistant","message":{{"id":"msg_01B","usage":{{"input_tokens":50,"output_tokens":10}}}}}}"#
+        )
+        .unwrap();
+    }
+    let mut cache = JsonlStatsCache::default();
+    let s = cache.get(&claude, 2_097_152);
+    assert_eq!(s.turns, 2);
+    assert_eq!(s.tokens, 180);
+
+    // Codex: token_count events carry the session's running totals
+    let codex = dir.join("codex.jsonl");
+    {
+        let mut f = std::fs::File::create(&codex).unwrap();
+        for (inp, out, tot) in [(1000, 200, 1200), (2500, 500, 3000), (4000, 1000, 5000)] {
+            writeln!(
+                f,
+                r#"{{"type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{inp},"output_tokens":{out},"total_tokens":{tot}}},"last_token_usage":{{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}}}}}}"#
+            )
+            .unwrap();
+        }
+    }
+    let s = cache.get(&codex, 2_097_152);
+    assert_eq!(s.tokens, 5000);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn test_surgical_claude_settings_editor() {
     let _lock = crate::claude_settings::TEST_CLAUDE_DIR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = std::env::temp_dir().join(format!("aiw-rust-test-cc-{}", std::process::id()));
@@ -253,4 +298,19 @@ fn test_mascot_sprites_and_helpers() {
     let st_json = r#"{"status":{"indicator":"none","description":"All Claude systems operational"},"incidents":[],"components":[]}"#;
     let st = parse_status_summary(st_json).unwrap();
     assert_eq!(st.indicator, "none");
+}
+
+#[test]
+fn test_cli_probe_reads_large_output_without_stalling() {
+    use crate::providers::{run_cli_probe, ProbeResult};
+    // ~120 KB on stdout: far more than a pipe holds, so the probe must read while it runs
+    let mut cmd = std::process::Command::new("cmd.exe");
+    cmd.args(["/c", "for /L %i in (1,1,3000) do @echo 0123456789012345678901234567890123456789"]);
+    let start = std::time::Instant::now();
+    match run_cli_probe(&mut cmd, std::time::Duration::from_secs(30), |_| {}) {
+        ProbeResult::Done { stdout, .. } => assert!(stdout.len() >= 3000 * 40, "got {} bytes", stdout.len()),
+        ProbeResult::TimedOut => panic!("probe stalled on a full pipe"),
+        ProbeResult::SpawnFailed(e) => panic!("cmd.exe: {e}"),
+    }
+    assert!(start.elapsed() < std::time::Duration::from_secs(25));
 }

@@ -234,6 +234,79 @@ pub fn process_start_filetime(pid: u32) -> Option<i64> {
     }
 }
 
+pub enum ProbeResult {
+    Done { stdout: Vec<u8>, stderr: Vec<u8> },
+    TimedOut,
+    SpawnFailed(std::io::Error),
+}
+
+/// Runs a background CLI probe with stdout and stderr piped. Both are read while it
+/// runs, so a chatty CLI cannot fill a pipe and stall; past `timeout` the whole
+/// process tree is ended (a `.cmd` shim's node child included), so a probe never
+/// stays stuck. `on_start` gets the pid as soon as the process exists.
+pub fn run_cli_probe(cmd: &mut std::process::Command, timeout: std::time::Duration, on_start: impl FnOnce(u32)) -> ProbeResult {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    let mut child = match cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+        Ok(c) => c,
+        Err(e) => return ProbeResult::SpawnFailed(e),
+    };
+    on_start(child.id());
+    let (tx, rx) = mpsc::channel::<(bool, Vec<u8>)>();
+    for (is_out, pipe) in [
+        (true, child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>)),
+        (false, child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>)),
+    ] {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut b);
+            }
+            let _ = tx.send((is_out, b));
+        });
+    }
+    drop(tx);
+
+    let start = Instant::now();
+    let kill_tree = |pid: u32| {
+        let _ = std::process::Command::new("taskkill.exe")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .status();
+    };
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => break,
+            Ok(None) if start.elapsed() > timeout => {
+                kill_tree(child.id());
+                let _ = child.kill();
+                let _ = child.wait();
+                return ProbeResult::TimedOut;
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(120)),
+        }
+    }
+    // Exited: collect what it wrote. A grandchild still holding a pipe open must not
+    // keep us here, so wait only for what is left of the timeout (at least 5 s).
+    let deadline = Instant::now() + timeout.saturating_sub(start.elapsed()).max(std::time::Duration::from_secs(5));
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    for _ in 0..2 {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok((true, b)) => stdout = b,
+            Ok((false, b)) => stderr = b,
+            Err(_) => break,
+        }
+    }
+    ProbeResult::Done { stdout, stderr }
+}
+
 pub fn find_exe_on_path(stem: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     let exts = ["exe", "cmd", "bat"];

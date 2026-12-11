@@ -1,6 +1,6 @@
 [package]
 name = "ai-usage-widget"
-version = "1.2.1"
+version = "1.2.2"
 edition = "2021"
 description = "Lightweight native Windows 11 AI Usage Taskbar Widget (Claude, Codex, Antigravity, OpenChamber)"
 license = "MIT"
